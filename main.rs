@@ -518,9 +518,9 @@ impl<T> Drop for Weak<T> {
     fn drop(&mut self) {
         let inner = self.inner();
 
-        let weak = inner.weak.get();
+        let weak = inner.weak.get() - 1;
 
-        inner.weak.set(weak - 1);
+        inner.weak.set(weak);
 
         // Only free the allocation if no strong references
         // or weak references remain.
