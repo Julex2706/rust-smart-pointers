@@ -438,49 +438,41 @@ impl<T> Clone for Rc<T> {
 
 impl<T> Drop for Rc<T> {
     fn drop(&mut self) {
-        let inner = self.inner();
+        let raw = self.ptr.as_ptr();
 
-        let strong = inner.strong.get() - 1;
-
-        inner.strong.set(strong);
-
-        if strong != 0 {
-            return;
-        }
-
-        // The last strong reference is gone.
-        // Drop the contained value.
         unsafe {
-            ptr::drop_in_place(
-                &mut (*self.ptr.as_ptr()).inner
-            );
-        }
+            let strong = (*raw).strong.get() - 1;
+            (*raw).strong.set(strong);
 
-        // Release the implicit weak reference.
-        let weak = inner.weak.get() - 1;
-
-        inner.weak.set(weak);
-
-        if weak == 0 {
-            unsafe {
-                alloc::dealloc(
-                    self.ptr.as_ptr().cast(),
-                    Layout::new::<RcInner<T>>(),
-                );
+            if strong != 0 {
+                return;
             }
+
+            // The implicit weak reference is released by this guard's
+            // Drop, after the value is dropped, even if T::drop panics.
+            let _release = Weak { ptr: self.ptr };
+
+            // The last strong reference is gone. Drop the contained
+            // value through a raw pointer (no live shared reference
+            // to the whole RcInner exists here).
+            ptr::drop_in_place(&raw mut (*raw).inner);
         }
     }
 }
 
 impl<T> Weak<T> {
-    fn inner(&self) -> &RcInner<T> {
-        unsafe {
-            self.ptr.as_ref()
-        }
+    // Only touch the counter fields; the `inner` value may
+    // already have been dropped.
+    fn strong(&self) -> &Cell<usize> {
+        unsafe { &(*self.ptr.as_ptr()).strong }
+    }
+
+    fn weak(&self) -> &Cell<usize> {
+        unsafe { &(*self.ptr.as_ptr()).weak }
     }
 
     fn upgrade(&self) -> Option<Rc<T>> {
-        let strong = self.inner().strong.get();
+        let strong = self.strong().get();
 
         if strong == 0 {
             return None;
@@ -490,7 +482,7 @@ impl<T> Weak<T> {
             .checked_add(1)
             .expect("Rc strong count overflow");
 
-        self.inner().strong.set(strong);
+        self.strong().set(strong);
 
         Some(Rc {
             ptr: self.ptr,
@@ -500,13 +492,13 @@ impl<T> Weak<T> {
 
 impl<T> Clone for Weak<T> {
     fn clone(&self) -> Self {
-        let weak = self.inner().weak.get();
+        let weak = self.weak().get();
 
         let weak = weak
             .checked_add(1)
             .expect("Rc weak count overflow");
 
-        self.inner().weak.set(weak);
+        self.weak().set(weak);
 
         Self {
             ptr: self.ptr,
@@ -516,11 +508,9 @@ impl<T> Clone for Weak<T> {
 
 impl<T> Drop for Weak<T> {
     fn drop(&mut self) {
-        let inner = self.inner();
+        let weak = self.weak().get() - 1;
 
-        let weak = inner.weak.get() - 1;
-
-        inner.weak.set(weak);
+        self.weak().set(weak);
 
         // Only free the allocation if no strong references
         // or weak references remain.
